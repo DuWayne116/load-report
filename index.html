@@ -1203,7 +1203,7 @@ function renderPL(){const el=$('#plBox');if(!el)return;const pl=R.pl;
  el.innerHTML=`<div class="pl-head"><div><b>${esc(pl.title||'Packing list')}</b>${pl.ref?`<small>${esc(pl.ref)}</small>`:''}<small>${site?'Site list – counted on site':'From the Command Centre'}</small></div>
   <div class="pl-big"><b>${s.ld}</b>${site?' pcs counted':` of ${s.exp} loaded`}</div></div>
   <div class="pg-bar"><i style="width:${pct}%"></i></div><div class="muted" style="margin:-4px 0 10px">${s.ok} of ${s.n} lines ${site?'done':'verified'}${s.ex?' · '+s.ex+' exception'+(s.ex>1?'s':''):''}</div>
-  <div class="row" style="margin-bottom:10px"><button class="sec" onclick="plScan()">▦ Scan barcode / QR</button><button class="sec" onclick="plAddLine()">＋ ${site?'Add item':'Extra item'}</button></div>`+
+  <input id="plQ" type="search" placeholder="🔍 Search mark, e.g. A110" value="${esc(plQv)}" autocomplete="off" style="margin-bottom:8px"><div id="plQn" class="muted" style="margin:-4px 0 8px"></div><div class="row" style="margin-bottom:10px"><button class="sec" onclick="plOcr()">🔤 Read label</button><button class="sec" onclick="plScan()">▦ Scan barcode / QR</button><button class="sec" onclick="plAddLine()">＋ ${site?'Add item':'Extra item'}</button></div>`+
   (pl.lines||[]).map((l,i)=>{const[k,t]=plState(l,pl.mode);return `<div class="pl-line ${k}" id="pll${i}">
    ${l.added||site?`<div class="row"><input data-pli="${i}:item" value="${esc(l.item)}" placeholder="Item / code"><input data-pli="${i}:desc" value="${esc(l.desc)}" placeholder="Description"></div>`:`<div class="pl-top"><span class="pl-no">${l.n||i+1}</span><div><b>${esc(l.item)}</b> ${esc(l.desc)}${l.kg!=null?`<small> · ${esc(l.kg)} kg</small>`:''}</div></div>`}
    <div class="pl-cnt"><button class="pl-m" onclick="plAdd(${i},-1)" aria-label="minus one">−1</button><div class="pl-n"><b>${l.loaded||0}</b>${l.exp!=null&&!site?`<small>of ${l.exp}</small>`:''}</div><button class="pl-p" onclick="plAdd(${i},1)" aria-label="plus one">+1</button></div>
@@ -1228,6 +1228,87 @@ function plLoadJob(i){const j=plCachedJobs()[i];if(!j)return;R.pl={mode:'list',j
  try{fetch(CC_BASE+'/api/field/jobs/'+encodeURIComponent(j.id)+'/pickup',{method:'POST',headers:Object.assign({'Content-Type':'application/json'},ccH()),body:JSON.stringify({by:R.f.inspector||''})}).catch(()=>{})}catch(e){}}
 document.addEventListener('input',e=>{const t=e.target;if(!t.dataset||!R||!R.pl)return;let i=null;if(t.dataset.pln!=null){i=+t.dataset.pln;R.pl.lines[i].note=t.value}else if(t.dataset.pli){const[a,k]=t.dataset.pli.split(':');i=+a;R.pl.lines[i][k]=t.value}if(i!=null){save();plRefresh(i)}});
 function plRefresh(i){try{const l=R.pl.lines[i],el=$('#pll'+i);if(!el)return;const[k,t]=plState(l,R.pl.mode);el.className='pl-line '+k;el.querySelector('.pl-st').textContent=t}catch(e){}}
+
+// Techmann QR codes carry a piece ID (e.g. C121196Q1), not the mark. Let the loadmaster type the mark printed on the label.
+function plScanPick(ov,code){if(ov.querySelector('.scan-pick'))return;const norm=s=>String(s||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
+ const box=document.createElement('div');box.className='scan-pick';box.style.cssText='position:relative;background:#fff;border-radius:12px;padding:10px;margin-bottom:10px;max-height:45vh;overflow:auto';
+ box.innerHTML='<div style="font-weight:700;margin-bottom:6px">Code '+esc(code)+' is not a mark. Type the mark on the label (e.g. A110):</div><input class="sp-q" inputmode="text" autocapitalize="characters" style="width:100%"><div class="sp-res"></div><button class="sec sp-x" style="margin-top:6px">Cancel</button>';
+ ov.insertBefore(box,ov.querySelector('.scan-msg'));const q=box.querySelector('.sp-q'),res=box.querySelector('.sp-res');
+ const draw=()=>{const t=norm(q.value);if(t.length<2){res.innerHTML='';return}const hits=R.pl.lines.map((l,i)=>[l,i]).filter(([l])=>norm(l.item).includes(t)).slice(0,8);
+  res.innerHTML=hits.length?hits.map(([l,i])=>'<button class="sec" data-i="'+i+'" style="display:block;width:100%;margin-top:6px;text-align:left"><b>'+esc(l.item)+'</b> '+esc(l.desc||'')+' ('+(l.loaded||0)+(l.exp!=null?' of '+l.exp:'')+')</button>').join(''):'<div class="muted" style="margin-top:6px">No match – use ＋ Extra item</div>'};
+ q.oninput=draw;res.onclick=e=>{const b=e.target.closest('button[data-i]');if(!b)return;const i=+b.dataset.i;plAdd(i,1);const l=R.pl.lines[i];l.note=l.note||'';(l.scanIds=l.scanIds||[]).push(code);save();ov.querySelector('.scan-msg').textContent='✓ '+l.item+': '+l.loaded+(l.exp!=null?' of '+l.exp:'');box.remove()};
+ box.querySelector('.sp-x').onclick=()=>box.remove();setTimeout(()=>q.focus(),50)}
+// ===== Label reading add-ons: packing-list search, "Read label" (on-phone OCR of the printed mark) =====
+// --- search box (filters the list as you type; ignores dashes/spaces)
+let plQv='';
+function plApplyQ(){const q=mkNorm(plQv);let n=0;document.querySelectorAll('#plBox .pl-line').forEach(el=>{const i=+el.id.slice(3);const l=R&&R.pl&&R.pl.lines[i];const hit=!q||(l&&mkNorm((l.item||'')+' '+(l.desc||'')).includes(q))||(l&&mkNorm(l.item).endsWith(q));el.style.display=hit?'':'none';if(hit)n++});const c=$('#plQn');if(c)c.textContent=q?(n+' match'+(n==1?'':'es')+' – tap ✕ in the box to clear'):''}
+document.addEventListener('input',e=>{if(e.target&&e.target.id=='plQ'){plQv=e.target.value;plApplyQ()}});
+(function(){const r=renderPL;window.renderPL=renderPL=function(){r.apply(this,arguments);try{plApplyQ()}catch(e){}}})();
+// --- mark matcher (shared with the box test: ocrtest/matcher.js)
+// Shared mark matcher (also inlined into the app). Normalises OCR text, finds mark-like tokens, fuzzy-matches against packing-list marks.
+function mkNorm(s){return String(s||'').toUpperCase().replace(/[^A-Z0-9]/g,'')}
+// map look-alike characters to a canonical class so O/0, I/1/L, S/5, B/8, Z/2, G/6 compare equal
+function mkCanon(s){return mkNorm(s).replace(/[O0QD]/g,'0').replace(/[I1L|T]/g,'1').replace(/[S5]/g,'5').replace(/[B8]/g,'8').replace(/[Z2]/g,'2').replace(/[G6]/g,'6')}
+function mkLev(a,b){const m=a.length,n=b.length;if(!m)return n;if(!n)return m;let p=Array.from({length:n+1},(_,j)=>j);for(let i=1;i<=m;i++){const c=[i];for(let j=1;j<=n;j++)c[j]=Math.min(p[j]+1,c[j-1]+1,p[j-1]+(a[i-1]==b[j-1]?0:1));p=c}return p[n]}
+// candidate tokens from raw OCR text: mark-like patterns (dddd-dd-Addd, tolerant), plus every whitespace token and joined neighbours
+function mkTokens(text){const T=String(text||'').toUpperCase();const out=new Set();
+ const re=/[0-9OQDILSZBG]{3,5}\s*[-–—_.]?\s*[0-9OQDILSZBG]{1,3}\s*[-–—_.]?\s*[A-Z0-9]{1,2}\s*[0-9OQDILSZBG]{2,4}/g;let m;while((m=re.exec(T)))out.add(mkNorm(m[0]));
+ const w=T.split(/\s+/).map(mkNorm).filter(x=>x.length>=3);w.forEach((x,i)=>{out.add(x);if(w[i+1])out.add(x+w[i+1]);if(w[i+2])out.add(x+w[i+1]+w[i+2])});
+ return [...out].filter(x=>x.length>=5&&x.length<=20)}
+// returns sorted candidates [{i,item,score,dist,exact}] ; score 0..1
+function mkMatch(text,lines){const toks=mkTokens(text);const res=[];
+ lines.forEach((l,i)=>{const it=mkNorm(l.item);if(it.length<4)return;const ci=mkCanon(it);let best=null;
+  for(const t of toks){const ct=mkCanon(t);let d;
+   if(ct==ci)d=0;else if(ct.includes(ci))d=0.5;else{d=mkLev(ct,ci);if(ct.length>ci.length){for(let k=0;k+ci.length<=ct.length;k++){const dd=mkLev(ct.substr(k,ci.length),ci)+0.25;if(dd<d)d=dd}}}
+   const exact=t==it||t.includes(it);if(!best||d<best.dist||(d==best.dist&&exact&&!best.exact))best={dist:d,exact,tok:t}}
+  if(best){const score=Math.max(0,1-best.dist/Math.max(4,ci.length*0.5));if(score>0)res.push({i,item:l.item,score:+score.toFixed(3),dist:best.dist,exact:best.exact,tok:best.tok})}});
+ res.sort((a,b)=>a.dist-b.dist||(b.exact-a.exact)||b.score-a.score);return {toks,cands:res}}
+// length printed on the label (e.g. "1 647") vs the line description ("· 1646.6 mm") — used to confirm a match
+function mkLenOk(text,l){const mm=String(l.desc||'').match(/([0-9]+(?:\.[0-9]+)?)\s*mm/);if(!mm)return false;const L=Math.round(+mm[1]);
+ const digits=String(text||'').toUpperCase().replace(/O/g,'0').replace(/[IL]/g,'1').replace(/[^0-9A-Z]+/g,' ').replace(/(\d) (?=\d{3}\b)/g,'$1');
+ return [L-1,L,L+1].some(v=>new RegExp('(^|[^0-9])'+v+'([^0-9]|$)').test(digits))}
+// confident = unique exact mark read; if the mark is also the start of other marks (A1 vs A10/A110) the printed length must agree too
+function mkDecide(r,text,lines){const c=r.cands;if(!c.length)return {pick:null,top:[]};
+ c.forEach(x=>{x.len=lines?mkLenOk(text,lines[x.i]):false});
+ const a=c[0],b=c[1];let conf=false;
+ if(a.dist==0&&(!b||b.dist>0)){const ia=mkNorm(a.item);const prefixOf=lines&&lines.some(l=>{const n=mkNorm(l.item);return n!=ia&&n.startsWith(ia)});conf=!prefixOf||a.len||(a.tok==ia)}
+ if(!conf){const lc=c.filter(x=>x.dist<=1&&x.len);if(lc.length==1){conf=true;c.splice(c.indexOf(lc[0]),1);c.unshift(lc[0])}}
+ return {pick:conf?c[0]:null,top:c.slice(0,3)}}
+
+function plLog(i,rec){const l=R.pl.lines[i];(l.scans=l.scans||[]).push(Object.assign({t:Date.now()},rec));if(rec.code){(l.scanIds=l.scanIds||[]);if(!l.scanIds.includes(rec.code))l.scanIds.push(rec.code)}}
+// --- OCR engine (Tesseract.js, all files served from ./ocr and cached by the service worker for offline use)
+let ocrW=null,ocrP=null;
+function ocrLoadScript(){return new Promise((ok,no)=>{if(window.Tesseract)return ok();const s=document.createElement('script');s.src='ocr/tesseract.min.js';s.onload=ok;s.onerror=()=>no(new Error('OCR files not downloaded yet – open once with signal'));document.head.appendChild(s)})}
+function ocrInit(msg){if(ocrW)return Promise.resolve(ocrW);if(ocrP)return ocrP;ocrP=(async()=>{await ocrLoadScript();const base=new URL('ocr/',location.href).href;
+  const w=await Tesseract.createWorker('eng',1,{workerPath:base+'worker.min.js',corePath:base,langPath:base.replace(/\/$/,''),workerBlobURL:false,logger:m=>{if(msg&&m.status)msg(m.status+(m.progress?' '+Math.round(m.progress*100)+'%':''))}});
+  await w.setParameters({tessedit_char_whitelist:'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-',tessedit_pageseg_mode:'11'});ocrW=w;return w})();ocrP.catch(()=>{ocrP=null});return ocrP}
+// warm the offline cache once (so Read label works with no signal later)
+window.addEventListener('load',()=>{if(!navigator.onLine)return;setTimeout(()=>{['ocr/tesseract.min.js','ocr/worker.min.js','ocr/tesseract-core-simd-lstm.wasm.js','ocr/tesseract-core-lstm.wasm.js','ocr/eng.traineddata.gz'].forEach(u=>fetch(u).catch(()=>{}))},4000)});
+function ocrCanvas(src,sw,sh,rot,crop){const c=document.createElement('canvas');const [x,y,w,h]=crop||[0,0,sw,sh];const sc=Math.min(1,1400/Math.max(w,h));const W=Math.round(w*sc),H=Math.round(h*sc);
+ const r=rot%180?[H,W]:[W,H];c.width=r[0];c.height=r[1];const g=c.getContext('2d');g.translate(c.width/2,c.height/2);g.rotate(rot*Math.PI/180);g.filter='grayscale(1) contrast(1.4)';g.drawImage(src,x,y,w,h,-W/2,-H/2,W,H);return c}
+async function ocrRead(src,sw,sh,crop,msg){const w=await ocrInit(msg);let best=null,allText='';
+ for(const rot of [0,90,270]){msg&&msg('Reading label…'+(rot?' (turned '+rot+'°)':''));const {data}=await w.recognize(ocrCanvas(src,sw,sh,rot,crop));allText+=' '+data.text;
+  const r=mkMatch(data.text,R.pl.lines);const d=mkDecide(r,data.text,R.pl.lines);if(!best||(d.top[0]&&(!best.top[0]||d.top[0].dist<best.top[0].dist)))best=Object.assign(d,{text:data.text});if(d.pick)break;if(d.top[0]&&d.top[0].dist==0)break}
+ const cm=allText.toUpperCase().match(/C[0-9OIL]{5,7}Q[0-9OIL]/);best.code=cm?cm[0].replace(/O/g,'0').replace(/[IL]/g,'1'):'';return best}
+// --- Read label overlay
+let plOcrStop=null;
+async function plOcr(){if(!R||!R.pl)return toast('Load a packing list first');let stream=null;
+ const ov=document.createElement('div');ov.className='scan-ov';ov.innerHTML='<video playsinline muted></video><div class="scan-box" style="top:22%;height:30%;left:6%;right:6%"></div><div class="ocr-res" style="position:relative"></div><div class="scan-msg">Hold the phone so the mark (e.g. 4620-02-A110) is inside the box, then tap Read</div><div class="row" style="position:relative"><button class="big ocr-go" style="background:#0B4F9C;color:#fff">🔤 Read</button><label class="btn sec" style="text-align:center;margin:0;background:#fff">📷 Photo<input type="file" accept="image/*" capture="environment" hidden class="ocr-file"></label><button class="big ocr-x" style="background:#fff;color:#0B4F9C">Done</button></div>';
+ document.body.appendChild(ov);const v=ov.querySelector('video'),msg=t=>ov.querySelector('.scan-msg').textContent=t,res=ov.querySelector('.ocr-res');
+ plOcrStop=()=>{try{stream&&stream.getTracks().forEach(t=>t.stop())}catch(e){}ov.remove();renderPL()};ov.querySelector('.ocr-x').onclick=plOcrStop;
+ try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}}});v.srcObject=stream;await v.play().catch(()=>{})}catch(e){msg('Camera not available – use 📷 Photo')}
+ ocrInit().catch(e=>msg(e.message));let busy=false;
+ const run=async(src,sw,sh,crop)=>{if(busy)return;busy=true;res.innerHTML='';let qr='';
+  try{if('BarcodeDetector'in window){const c=await new BarcodeDetector().detect(src);if(c.length)qr=c[0].rawValue}}catch(e){}
+  try{const d=await ocrRead(src,sw,sh,crop,msg);const code=qr||d.code;const seen=(d.text||'').replace(/\s+/g,' ').trim().slice(0,80);
+   if(d.pick){const i=d.pick.i;plAdd(i,1);plLog(i,{via:'ocr',ocr:d.pick.tok,code});save();const l=R.pl.lines[i];msg('✓ '+l.item+': '+l.loaded+(l.exp!=null?' of '+l.exp:'')+' – Read next label');try{navigator.vibrate&&navigator.vibrate([20,40,20])}catch(e){}}
+   else if(d.top.length){msg('Not sure – tap the right mark (read: '+(d.top[0].tok||seen)+')');res.innerHTML='<div style="background:#fff;border-radius:12px;padding:8px;margin-bottom:8px">'+d.top.map(c=>{const l=R.pl.lines[c.i];return '<button class="sec" data-i="'+c.i+'" style="display:block;width:100%;margin-top:6px;text-align:left"><b>'+esc(l.item)+'</b> '+esc(l.desc||'')+' ('+(l.loaded||0)+(l.exp!=null?' of '+l.exp:'')+')</button>'}).join('')+'<button class="sec" data-type="1" style="display:block;width:100%;margin-top:6px">⌨ None of these – type the mark</button></div>';
+    res.onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.type){res.innerHTML='';return plScanPick(ov,code||'label')}const i=+b.dataset.i;plAdd(i,1);plLog(i,{via:'ocr-pick',ocr:d.top[0].tok,code});save();const l=R.pl.lines[i];res.innerHTML='';msg('✓ '+l.item+': '+l.loaded+(l.exp!=null?' of '+l.exp:'')+' – Read next label')}}
+   else{msg('Could not read a mark'+(seen?' (saw: '+seen+')':'')+' – move closer, avoid glare, or type it');plScanPick(ov,code||'label')}
+  }catch(e){msg('OCR failed: '+e.message)}busy=false};
+ ov.querySelector('.ocr-go').onclick=()=>{if(!v.videoWidth)return msg('Camera not ready – use 📷 Photo');const W=v.videoWidth,H=v.videoHeight;run(v,W,H,[0,Math.round(H*0.12),W,Math.round(H*0.5)])};
+ ov.querySelector('.ocr-file').onchange=async e=>{const f=e.target.files[0];if(!f)return;const img=await createImageBitmap(f);run(img,img.width,img.height,null);e.target.value=''}}
+
 // barcode / QR scan (Chrome on Android has a built-in detector; other phones fall back to +1)
 let plScanStop=null;
 async function plScan(){if(!('BarcodeDetector'in window))return toast('Scanning is not supported in this phone’s browser – use +1');let det,stream;
@@ -1237,7 +1318,7 @@ async function plScan(){if(!('BarcodeDetector'in window))return toast('Scanning 
  plScanStop=()=>{run=false;stream.getTracks().forEach(t=>t.stop());ov.remove();renderPL()};ov.querySelector('button').onclick=plScanStop;
  const norm=s=>String(s||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
  (async function loop(){while(run){try{const c=await det.detect(v);if(c.length){const code=c[0].rawValue;if(code!=last||Date.now()-lastT>1500){last=code;lastT=Date.now();const i=R.pl.lines.findIndex(l=>norm(l.item)&&(norm(l.item)==norm(code)||norm(code).includes(norm(l.item))));
-   if(i>=0){plAdd(i,1);const l=R.pl.lines[i];ov.querySelector('.scan-msg').textContent=`✓ ${l.item}: ${l.loaded}${l.exp!=null?' of '+l.exp:''}`}else if(R.pl.mode=='site'){plAddLine(code);ov.querySelector('.scan-msg').textContent='＋ Added '+code}else ov.querySelector('.scan-msg').textContent='Not on the list: '+code+' – use ＋ Extra item'}}}catch(e){}await new Promise(r=>setTimeout(r,250))}})()}
+   if(i>=0){plAdd(i,1);const l=R.pl.lines[i];ov.querySelector('.scan-msg').textContent=`✓ ${l.item}: ${l.loaded}${l.exp!=null?' of '+l.exp:''}`}else if(R.pl.mode=='site'){plAddLine(code);ov.querySelector('.scan-msg').textContent='＋ Added '+code}else plScanPick(ov,code)}}}catch(e){}await new Promise(r=>setTimeout(r,250))}})()}
 
 // ---- My jobs: loads assigned to this loadmaster in the IPS Command Centre (per-loadmaster sign-in: name + personal PIN).
 // The team code keeps working for sending reports during the change-over. Notifications use Web Push (Android; iPhone from iOS 16.4
