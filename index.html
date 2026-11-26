@@ -136,6 +136,7 @@ nav .nb{position:relative}nav .nb i{position:absolute;top:-4px;right:-4px;backgr
 <section>
  <label>Customer</label><div class="row"><div class="cust-wrap"><input id="custSel" placeholder="Type or pick a client used on this phone" autocomplete="off" autocapitalize="words" spellcheck="false" oninput="filterCusts()" onfocus="showCustDrop()" onchange="pickCust()" onblur="pickCust(true)"><div id="custDrop" class="cust-drop"></div></div><button class="btn sec" onclick="toggleCustEd()">✎ List</button></div>
  <div id="custEd" style="display:none;border:2px solid #4F81BD;border-radius:10px;padding:8px;margin-top:8px"><b>Clients on this phone</b> <span class="muted">(name · REP NO prefix · next number · email)</span><div id="custRows"></div><button class="sec" onclick="addCust()">＋ Add customer</button> <button onclick="toggleCustEd()">Done</button></div>
+ <div id="resumeBar"></div>
  <div id="assignBanner"></div>
  <div id="ccLink" class="muted cclink"></div>
  <label>Survey report:</label><div class="row"><input data-f="reportNo" placeholder="e.g. BOL1506205"><button class="btn" onclick="assignRep(true)">Auto</button></div>
@@ -663,7 +664,16 @@ async function tx(mode,fn){const db=await dbp;return new Promise((res,rej)=>{con
 const dbPut=r=>tx('readwrite',s=>s.put(r)),dbGet=id=>tx('readonly',s=>s.get(id)),dbAll=()=>tx('readonly',s=>s.getAll()),dbDel=id=>tx('readwrite',s=>s.delete(id));
 function blank(){return{id:'r'+Date.now(),updated:Date.now(),f:{rem1:REM1,rem2:REM2,date:today()},trucks:[{}],steps:[''],photos:[],sig:'',extra:[],cats:['Items','Damages','Other'],items:[],lash:{},damages:[],dmgPhotos:[],dsig:''}}
 function today(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
-let saveT;function save(){R.updated=Date.now();clearTimeout(saveT);saveT=setTimeout(async()=>{try{await dbPut(R);localStorage.setItem('ipsCur',R.id);$('#saved').textContent='Draft saved '+new Date().toLocaleTimeString()}catch(e){toast('Save failed: '+e.message)}},400)}
+// v9 autosave fix: point ipsCur at the open report straight away, keep a text-only copy in localStorage on every change (survives the app being killed),
+// write to IndexedDB at most ~1.2 s after the first unsaved change (no endless debounce while typing) and immediately when the app is hidden/closed.
+let saveT,saveFirst=0,saveP=null;function bakText(){try{const t=JSON.parse(JSON.stringify(R,(k,v)=>typeof v=='string'&&v.length>2000&&v.startsWith('data:')?undefined:v));localStorage.setItem('ipsCurBak',JSON.stringify(t))}catch(e){}}
+function save(){if(!R)return;R.updated=Date.now();try{localStorage.setItem('ipsCur',R.id)}catch(e){}bakText();try{const rb=$('#resumeBar');if(rb&&rb.innerHTML&&rHas(R))rb.innerHTML=''}catch(e){}clearTimeout(saveT);if(!saveFirst)saveFirst=Date.now();saveT=setTimeout(saveNow,Date.now()-saveFirst>800?0:400)}
+async function saveNow(){clearTimeout(saveT);saveT=null;saveFirst=0;if(!R)return;const r=R,u=r.updated;try{saveP=dbPut(r);await saveP;localStorage.setItem('ipsCur',r.id);if(r===R){try{const b=JSON.parse(localStorage.getItem('ipsCurBak')||'null');if(b&&b.id==r.id&&b.updated<=u)localStorage.removeItem('ipsCurBak')}catch(e){}}$('#saved').textContent='Draft saved '+new Date().toLocaleTimeString();askPersist()}catch(e){toast('Save failed: '+e.message)}}
+function flushSave(){if(saveT||saveFirst)saveNow()}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState=='hidden')flushSave()});addEventListener('pagehide',flushSave);document.addEventListener('freeze',flushSave);addEventListener('beforeunload',flushSave);
+// opening the camera/gallery can make Android close the app: save first
+document.addEventListener('click',e=>{if(e.target&&e.target.closest&&e.target.closest('label.btn,input[type=file]'))flushSave()},true);
+let persAsked=0;function askPersist(){if(persAsked)return;persAsked=1;try{navigator.storage&&navigator.storage.persist&&navigator.storage.persisted().then(p=>p||navigator.storage.persist())}catch(e){}}
 // ---- render form
 function render(){
  document.querySelectorAll('[data-f]').forEach(el=>{el.value=R.f[el.dataset.f]||''});
@@ -761,9 +771,9 @@ function loadSig(){PADS.sig.size();PADS.dsig.size()}
 // ---- list
 async function showList(){const all=(await dbAll()).sort((a,b)=>b.updated-a.updated);$('#items').innerHTML=all.map(r=>`<div class="item"><div><b>${esc(r.f.reportNo||'(no number)')}</b><br><span class="muted">${esc(r.f.goods||'')} · ${new Date(r.updated).toLocaleString()}</span></div><div class="row"><button class="btn" onclick="openR('${r.id}')">Open</button><button class="btn del" onclick="delR('${r.id}')">🗑</button></div></div>`).join('')||'<p class="muted">No saved reports yet.</p>';$('#form').style.display='none';$('#list').style.display='block';scrollTo(0,0)}
 function hideList(){$('#list').style.display='none';$('#form').style.display='block';loadSig()}
-async function openR(id){R=await dbGet(id);localStorage.setItem('ipsCur',id);$('#log').style.display='none';hideList();render()}
-async function delR(id){if(!confirm('Delete this report?'))return;await dbDel(id);if(R.id==id){R=blank();render()}showList()}
-async function newReport(){await dbPut(R);R=blank();render();save();scrollTo(0,0);toast('New report started')}
+async function openR(id){flushSave();R=await dbGet(id);localStorage.setItem('ipsCur',id);try{$('#resumeBar').innerHTML=''}catch(e){}$('#log').style.display='none';hideList();render()}
+async function delR(id){if(!confirm('Delete this report?'))return;await dbDel(id);try{const b=JSON.parse(localStorage.getItem('ipsCurBak')||'null');if(b&&b.id==id)localStorage.removeItem('ipsCurBak')}catch(e){}if(R.id==id){R=blank();render()}showList()}
+async function newReport(){clearTimeout(saveT);saveT=null;saveFirst=0;await dbPut(R);R=blank();render();await saveNow();scrollTo(0,0);toast('New report started');resumeBar()}
 async function dupReport(){await dbPut(R);R=JSON.parse(JSON.stringify(R));R.id='r'+Date.now();R.f.reportNo='';R.photos=[];R.extra=[];R.dmgPhotos=[];R.damages=[];R.dmgFound='';R.lash={};R.sig='';R.dsig='';R.status='Draft';render();save();toast('Copied (without photos/signature)')}
 // ---- helpers
 function fmtDate(s){if(!s)return'';const[y,m,d]=s.split('-');return d+'/'+m+'/'+y}
@@ -1393,7 +1403,17 @@ function mjInit(){if(!ccOn())return;mjBadge();const h=location.hash||'';if(/^#jo
  try{navigator.serviceWorker&&navigator.serviceWorker.addEventListener('message',e=>{if(e.data&&e.data.type=='open-job'){mjHi=e.data.id||'';showJobs()}})}catch(e){}}
 
 // ---- init
-(async()=>{const id=localStorage.getItem('ipsCur');R=(id&&await dbGet(id).catch(()=>null))||blank();render()})();
+(async()=>{const id=localStorage.getItem('ipsCur');R=(id&&await dbGet(id).catch(()=>null))||null;
+ let bak=null;try{bak=JSON.parse(localStorage.getItem('ipsCurBak')||'null')}catch(e){}
+ if(bak&&bak.id&&(!R||(R.id==bak.id&&(bak.updated||0)>(R.updated||0))||(!R&&id==bak.id))){if(R&&R.id==bak.id){R=bakMerge(R,bak)}else{R=bak;for(const k of['photos','dmgPhotos','extra'])R[k]=(R[k]||[]).filter(ph=>ph&&ph.data)}try{await dbPut(R)}catch(e){}toast('Restored your unsaved changes')}
+ R=R||blank();render();resumeBar()})();
+function bakMerge(keep,bak){if(Array.isArray(keep)&&Array.isArray(bak))return bak.map((v,i)=>i<keep.length?bakMerge(keep[i],v):v);if(keep&&bak&&typeof keep=='object'&&typeof bak=='object'&&!Array.isArray(keep)&&!Array.isArray(bak)){const o=Object.assign({},bak);for(const k in keep)o[k]=k in bak?bakMerge(keep[k],bak[k]):keep[k];return o}return bak}
+// Resume bar: when the open report is still empty but this phone has an unfinished draft, offer to carry on with it
+function rHas(r){if(!r)return false;const f=r.f||{};return Object.keys(f).some(k=>!['rem1','rem2','date','inspector','custEmail'].includes(k)&&String(f[k]||'').trim())||(r.photos||[]).length||(r.extra||[]).length||(r.dmgPhotos||[]).length||(r.trucks||[]).some(t=>Object.values(t||{}).some(v=>String(v||'').trim()))}
+async function resumeBar(){const el=$('#resumeBar');if(!el)return;el.innerHTML='';if(rHas(R))return;let all=[];try{all=await dbAll()}catch(e){return}
+ const c=all.filter(r=>r.id!=R.id&&r.status!='Completed'&&rHas(r)&&Date.now()-(r.updated||0)<7*864e5).sort((a,b)=>b.updated-a.updated);if(!c.length)return;const r=c[0],f=r.f||{};
+ el.innerHTML=`<div class="assign-banner" style="background:#fff8e1;border-color:#ffb300">📝 <b>Unfinished report on this phone</b>: ${esc(f.reportNo||f.customer||f.goods||'(no number yet)')}${f.customer&&f.reportNo?' · '+esc(f.customer):''} · last saved ${esc(new Date(r.updated).toLocaleString())}${c.length>1?' · '+(c.length-1)+' more in Saved reports':''}<div class="row" style="margin-top:8px"><button onclick="resumeR('${r.id}')">▶ Resume draft</button><button class="sec" onclick="showList()">📂 Saved reports</button></div></div>`}
+async function resumeR(id){const cur=R;await openR(id);try{if(cur&&cur.id!=id&&!rHas(cur)&&!cur.assign)await dbDel(cur.id)}catch(e){}resumeBar()}
 addEventListener('resize',()=>{if($('#form').style.display!='none')loadSig()});
 </script>
 <script>if("serviceWorker"in navigator&&location.protocol!=="file:")navigator.serviceWorker.register("sw.js").catch(function(){});</script>
