@@ -787,7 +787,7 @@ function sections(){const S=[];const t=totals();
   notes:R.f.gross?['Gross weight: '+R.f.gross+' kg']:[]})}
  const lashDone=LASH.some((l,i)=>R.lash[i]||R.lash[i+'C'])||R.f.straps||R.f.lashEq||R.f.distribution||R.f.edgeType;
  if(lashDone)S.push({title:'Lashing / securing checklist',head:['Item','Y/N','Comments'],fr:[.55,.12,.33],rows:LASH.map((l,i)=>[l,R.lash[i]||'',R.lash[i+'C']||'']),notes:[R.f.straps?'Straps / chains used: '+R.f.straps:'',R.f.lashEq?'Lashing equipment: '+R.f.lashEq:'',R.f.distribution?'Cargo distribution: '+R.f.distribution:'',R.f.edgeType?'Edge-protector type: '+R.f.edgeType:''].filter(Boolean)});
- if(R.dmgFound||R.damages.length||R.dmgPhotos.length)S.push({title:'Damages',notes:['Damages found: '+(R.dmgFound=='Y'?'YES':R.dmgFound=='N'?'NO':'-')],head:R.damages.length?['No.','Item / crate','Description','Action taken']:null,fr:[.08,.24,.42,.26],rows:R.damages.map((d,i)=>[String(i+1),d.item||'',d.desc||'',d.action||'']),photos:R.dmgPhotos});
+ if(R.dmgFound||R.damages.length||R.dmgPhotos.length)S.push({title:'Damages',notes:['Damages found: '+(R.dmgFound=='Y'?'YES':R.dmgFound=='N'?'NO':'-')],head:R.damages.length?['No.','Item / crate','Description','Action taken']:null,fr:[.08,.24,.42,.26],rows:R.damages.map((d,i)=>[String(i+1),d.item||'',d.desc||'',d.action||'']),photos:R.dmgPhotos.filter(okPh)});
  if(R.pl&&(R.pl.lines||[]).length){const pl=R.pl,st=plStats(pl),site=pl.mode=='site',stx=l=>plState(l,pl.mode)[1].replace(/^[✓⚠] /,'');
   const pre=[site?'Mode: site-generated packing list (no list beforehand) – items counted on site; photo(s) of the site packing list attached for comparison.':`Packing list: ${pl.title||''}${pl.ref?' · ref '+pl.ref:''}`,
    site?`Lines counted: ${st.n} · pieces counted: ${st.ld}`:`Lines verified: ${st.ok} of ${st.n} · pieces loaded: ${st.ld} of ${st.exp} expected`];
@@ -795,9 +795,14 @@ function sections(){const S=[];const t=totals();
   const sign=[pl.verifiedAt?`Verified by ${pl.verifiedBy||'IPS loadmaster'} on ${fmtTS(pl.verifiedAt)}.`:'Not yet verified (report not marked completed).'];
   S.push({title:'Packing list verification',pack:true,pre,head:site?['#','Item','Description','Counted','Status']:['#','Item','Description','Expected','Loaded','Kg','Status'],fr:site?[.06,.2,.42,.12,.2]:[.05,.14,.3,.11,.1,.1,.2],
    rows:pl.lines.map((l,i)=>site?[String(i+1),l.item||'',l.desc||'',String(l.loaded||0),stx(l)]:[String(l.n||i+1),l.item||'',l.desc||'',l.exp??'',String(l.loaded||0),l.kg??'',stx(l)]),
-   notes:[...pre,...(ex.length?ex:['No exceptions.']),...sign],photos:[...pl.lines.map((l,i)=>l.flag&&l.photo?Object.assign({},l.photo,{cap:`${l.item||'Line '+(i+1)} – ${PLF[l.flag]}: ${l.note||''}`}):null).filter(Boolean),...(pl.sitePhotos||[]).map((p,i)=>Object.assign({},p,{cap:'Site packing list – photo '+(i+1)}))]})}
+   notes:[...pre,...(ex.length?ex:['No exceptions.']),...sign],photos:[...pl.lines.map((l,i)=>l.flag&&okPh(l.photo)?Object.assign({},l.photo,{cap:`${l.item||'Line '+(i+1)} – ${PLF[l.flag]}: ${l.note||''}`}):null).filter(Boolean),...(pl.sitePhotos||[]).filter(okPh).map((p,i)=>Object.assign({},p,{cap:'Site packing list – photo '+(i+1)}))]})}
  return S}
-function photoGroups(){const g=[];for(const st of STAGES){const ps=R.photos.filter(p=>(p.stage||'During')==st);if(ps.length)g.push([st,ps])}return g}
+// a photo is only usable if its picture is there (the autosave text backup keeps photo records without the picture)
+const okPh=p=>!!(p&&typeof p.data=='string'&&p.data.indexOf('data:image')==0);
+const WNS='http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+function dropStubs(r){let n=0;if(!r)return 0;for(const k of['photos','dmgPhotos','extra']){const a=r[k]||[];const b=a.filter(okPh);n+=a.length-b.length;r[k]=b}
+ if(r.pl){const a=r.pl.sitePhotos||[];const b=a.filter(okPh);n+=a.length-b.length;if(r.pl.sitePhotos)r.pl.sitePhotos=b;(r.pl.lines||[]).forEach(l=>{if(l&&l.photo&&!okPh(l.photo)){delete l.photo;n++}})}return n}
+function photoGroups(){const g=[];for(const st of STAGES){const ps=R.photos.filter(p=>okPh(p)&&(p.stage||'During')==st);if(ps.length)g.push([st,ps])}return g}
 function drvName(){return R.f.drvName||(R.trucks[0]&&R.trucks[0].driver)||''}
 function fname(ext){return 'Survey report '+((R.f.reportNo||'draft').replace(/[^\w\- ]+/g,'_'))+'.'+ext}
 function imgSize(src){return new Promise(r=>{const i=new Image();i.onload=()=>r([i.width,i.height]);i.src=src})}
@@ -849,7 +854,7 @@ async function makePDFClassic(){
  const pnote=t=>{doc.setFont('helvetica','normal');const ls=doc.splitTextToSize(t,TW);if(y+ls.length*12>BOT){foot();newPage()}doc.text(ls,L,y+9);y+=ls.length*12+2};
  const phead=(t,sub)=>{if(y>BOT-70){foot();newPage()}doc.setFont('helvetica','bold');doc.setFontSize(sub?9:9.5);sub?doc.text(t,L,y):ul(t,L,y);doc.setFontSize(9.5);y+=sub?10:14};
  const gw=(TW-12)/2;
- const pimgs=(list,maxH=300)=>{let col=0,rowH=0;for(const p of list){let w=gw,h=gw*p.h/p.w;if(h>maxH){h=maxH;w=h*p.w/p.h}const ch=p.cap?doc.splitTextToSize(p.cap,gw):[];const need=h+(ch.length?ch.length*10+4:0)+8;
+ const pimgs=(list,maxH=300)=>{let col=0,rowH=0;for(const p of list){if(!okPh(p))continue;let w=gw,h=gw*p.h/p.w;if(h>maxH){h=maxH;w=h*p.w/p.h}const ch=p.cap?doc.splitTextToSize(p.cap,gw):[];const need=h+(ch.length?ch.length*10+4:0)+8;
   if(col==0&&y+need>BOT){foot();newPage()}
   const x=L+col*(gw+12)+(gw-w)/2;doc.addImage(p.data,'JPEG',x,y,w,h,undefined,'FAST');if(ch.length){doc.setFontSize(8.5);doc.setFont('helvetica','italic');doc.text(ch,L+col*(gw+12)+gw/2,y+h+10,{align:'center'});doc.setFontSize(9.5);doc.setFont('helvetica','normal')}
   rowH=Math.max(rowH,need);col++;if(col==2){col=0;y+=rowH;rowH=0}}if(col)y+=rowH};
@@ -924,7 +929,7 @@ async function makePDF(){
  const pnote=t=>{doc.setFont('helvetica','normal');const ls=doc.splitTextToSize(t,TW);if(y+ls.length*12>BOT){foot();newPage()}doc.text(ls,L,y+9);y+=ls.length*12+2};
  const phead=(t,sub)=>{if(y>BOT-70){foot();newPage()}doc.setFont('helvetica','bold');doc.setFontSize(sub?9:9.5);sub?doc.text(t,L,y):ul(t,L,y);doc.setFontSize(9.5);y+=sub?10:14};
  const gw=(TW-12)/2;
- const pimgs=(list,maxH=300)=>{let col=0,rowH=0;for(const p of list){const pw=p.w||4,ph=p.h||3;let w=gw,h=gw*ph/pw;if(h>maxH){h=maxH;w=h*pw/ph}const cap=(photoCap(p)||[]).filter(Boolean).join('\n');const ch=cap?doc.splitTextToSize(cap,gw):[];const need=h+(ch.length?ch.length*10+4:0)+8;
+ const pimgs=(list,maxH=300)=>{let col=0,rowH=0;for(const p of list){if(!okPh(p))continue;const pw=p.w||4,ph=p.h||3;let w=gw,h=gw*ph/pw;if(h>maxH){h=maxH;w=h*pw/ph}const cap=(photoCap(p)||[]).filter(Boolean).join('\n');const ch=cap?doc.splitTextToSize(cap,gw):[];const need=h+(ch.length?ch.length*10+4:0)+8;
   if(col==0&&y+need>BOT){foot();newPage()}
   const x=L+col*(gw+12)+(gw-w)/2;doc.addImage(p.data,'JPEG',x,y,w,h,undefined,'FAST');if(ch.length){doc.setFontSize(8.5);doc.setFont('helvetica','italic');doc.text(ch,L+col*(gw+12)+gw/2,y+h+10,{align:'center'});doc.setFontSize(9.5);doc.setFont('helvetica','normal')}
   rowH=Math.max(rowH,need);col++;if(col==2){col=0;y+=rowH;rowH=0}}if(col)y+=rowH};
@@ -1056,7 +1061,7 @@ function renderExtra(){const sel=$('#newCat'),cur=sel.value;sel.innerHTML=R.cats
 function addCat(){const n=(prompt('New category (e.g. crate / item name):')||'').trim();if(!n)return;if(!R.cats.includes(n))R.cats.push(n);renderExtra();$('#newCat').value=n;save()}
 async function addExtra(inp){const cat=$('#newCat').value||'Other';for(const f of inp.files){try{const p=await compress(f);p.cat=cat;R.extra.push(p)}catch(e){toast('Could not read image')}}inp.value='';renderExtra();save()}
 function delExtra(i){R.extra.splice(i,1);renderExtra();save()}
-function extraFiles(){const rep=(V().repNo||'draft').replace(/[^\w\-]+/g,'_'),cnt={};return R.extra.map(p=>{const c=p.cat.replace(/[^\w\-]+/g,'_');cnt[c]=(cnt[c]||0)+1;const name=`${rep}_${c}_${String(cnt[c]).padStart(2,'0')}.jpg`;const bin=atob(p.data.split(',')[1]),u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);return{name,blob:new Blob([u],{type:'image/jpeg'}),p}})}
+function extraFiles(){const rep=(V().repNo||'draft').replace(/[^\w\-]+/g,'_'),cnt={};return R.extra.filter(okPh).map(p=>{const c=String(p.cat||'Other').replace(/[^\w\-]+/g,'_');cnt[c]=(cnt[c]||0)+1;const name=`${rep}_${c}_${String(cnt[c]).padStart(2,'0')}.jpg`;const bin=atob(p.data.split(',')[1]),u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);return{name,blob:new Blob([u],{type:'image/jpeg'}),p}})}
 function csvIndex(fs){const q=s=>'"'+String(s||'').replace(/"/g,'""')+'"';return 'File,Category,Caption\r\n'+fs.map(f=>[f.name,f.p.cat,f.p.cap].map(q).join(',')).join('\r\n')}
 async function shareExtra(){if(!R.extra.length)return toast('No extra photos');const fs=extraFiles();const files=fs.map(f=>new File([f.blob],f.name,{type:'image/jpeg'}));
  if(navigator.canShare&&navigator.canShare({files})){try{await navigator.share({files,title:'Extra photos '+(V().repNo||''),text:'Extra photos '+V().repNo+'\n'+fs.map(f=>f.name+(f.p.cap?' – '+f.p.cap:'')).join('\n')})}catch(e){if(e.name!='AbortError')toast('Share failed – try ZIP')}}else{toast('Sharing not supported – downloading ZIP');zipExtra()}}
@@ -1405,7 +1410,7 @@ function mjInit(){if(!ccOn())return;mjBadge();const h=location.hash||'';if(/^#jo
 // ---- init
 (async()=>{const id=localStorage.getItem('ipsCur');R=(id&&await dbGet(id).catch(()=>null))||null;
  let bak=null;try{bak=JSON.parse(localStorage.getItem('ipsCurBak')||'null')}catch(e){}
- if(bak&&bak.id&&(!R||(R.id==bak.id&&(bak.updated||0)>(R.updated||0))||(!R&&id==bak.id))){if(R&&R.id==bak.id){R=bakMerge(R,bak)}else{R=bak;for(const k of['photos','dmgPhotos','extra'])R[k]=(R[k]||[]).filter(ph=>ph&&ph.data)}try{await dbPut(R)}catch(e){}toast('Restored your unsaved changes')}
+ if(bak&&bak.id&&(!R||(R.id==bak.id&&(bak.updated||0)>(R.updated||0))||(!R&&id==bak.id))){if(R&&R.id==bak.id){R=bakMerge(R,bak)}else{R=bak}const lost=dropStubs(R);try{await dbPut(R)}catch(e){}toast('Restored your unsaved changes'+(lost?` – ${lost} photo(s) were not saved before the app closed, please retake`:''))}
  R=R||blank();render();resumeBar()})();
 function bakMerge(keep,bak){if(Array.isArray(keep)&&Array.isArray(bak))return bak.map((v,i)=>i<keep.length?bakMerge(keep[i],v):v);if(keep&&bak&&typeof keep=='object'&&typeof bak=='object'&&!Array.isArray(keep)&&!Array.isArray(bak)){const o=Object.assign({},bak);for(const k in keep)o[k]=k in bak?bakMerge(keep[k],bak[k]):keep[k];return o}return bak}
 // Resume bar: when the open report is still empty but this phone has an unfinished draft, offer to carry on with it
